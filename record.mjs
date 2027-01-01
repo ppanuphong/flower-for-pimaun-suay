@@ -1,7 +1,7 @@
 // Renders a page to an MP4, splitting the frames over several browsers.
-//   node record.mjs rose.html rose.mp4 18 /path/to/ffmpeg     page, film, seconds, ffmpeg
-//   node record.mjs index.html tulips.mp4 15 /path/to/ffmpeg late-night-radio.mp3 178.8     with a song, from 178.8 s in
-//   node record.mjs rose.html --stills dir 0.5 1.5 9          single frames
+//   node record.mjs index.html rose.mp4 23 /path/to/ffmpeg     page, film, seconds, ffmpeg
+//   node record.mjs index.html rose.mp4 23 /path/to/ffmpeg my-song-2.mp3 0     with a song, from its start
+//   node record.mjs index.html --stills dir 0.5 1.5 9          single frames
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
