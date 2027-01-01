@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A letter that became a rose</title>
+<meta name="claude:search" content="An interactive love letter drawn in code. Touch the heart on a dark envelope, a letter slides out and writes itself, burns into embers, the embers gather into a heart and then into a red rose that blooms in 3D. Drag to turn the rose, replay or mute. Romantic animation, creative coding, rose.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500&family=Dancing+Script:wght@600&family=JetBrains+Mono&display=swap">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color-scheme:dark;overflow:hidden}
+body{display:grid;place-items:center}
+#frame{position:relative;width:min(100vw,56.25vh);width:min(100vw,56.25dvh);aspect-ratio:9/16;container-type:inline-size;overflow:hidden}
+#stage{position:absolute;inset:0;touch-action:pan-y;cursor:pointer}
+#glow{position:absolute;inset:0;background:radial-gradient(ellipse 56% 27% at 50% 47.5%,#4a0418,#22020c 48%,#000)}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#bar{position:absolute;left:0;right:0;bottom:2cqw;display:flex;justify-content:center;gap:4cqw;font:max(12px,2.2cqw) "JetBrains Mono",Menlo,monospace;opacity:.55;transition:opacity .3s}
+#bar:hover,#bar:focus-within{opacity:1}
+button{all:unset;cursor:pointer;padding:1.5cqw;color:#f08aa6}
+button:focus-visible{outline:1px solid #f08aa6}
+.rec #bar{display:none}
+</style>
+</head>
+<body>
+<main id="frame">
+  <div id="stage"><div id="glow"></div><canvas id="gl"></canvas><canvas id="ink"></canvas></div>
+  <div id="bar"><button id="mute">mute</button><button id="replay">replay</button></div>
+  <audio id="song" src="my-song-2.mp3" preload="auto"></audio>
+</main>
+<script id="tools">
+const TAU = Math.PI * 2
+let seed = 9
+const rand = (a, b) => { seed = seed * 48271 % 2147483647; return a + (b - a) * seed / 2147483647 }
+const many = (n, f) => Array.from({ length: n }, (_, i) => f(i))
+const mix = (a, b, k) => a + (b - a) * k
+const ease = (a, b, t) => { const k = Math.min(1, Math.max(0, (t - a) / (b - a))); return k * k * (3 - 2 * k) }
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+const mix3 = (a, b, k) => [mix(a[0], b[0], k), mix(a[1], b[1], k), mix(a[2], b[2], k)]
+const shade = (a, b, k, m = 1) => mix3(a, b, k).map(v => v * m)
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+const unit = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l] }
+const bezier = (a, b, c, d, s) => { const q = 1 - s; return [0, 1, 2].map(k => q * q * q * a[k] + 3 * q * q * s * b[k] + 3 * q * s * s * c[k] + s * s * s * d[k]) }
+function around(at, up, turn, r, s, h) {    // a point r out, s across and h up from an axis
+  const [X, Z] = up.b ??= (x => [x, cross(up, x)])(unit(cross(up, [0, 0, 1]))), c = Math.cos(turn), n = Math.sin(turn), p = r * c - s * n, q = r * n + s * c
+  return [at[0] + X[0] * p + Z[0] * q + up[0] * h, at[1] + X[1] * p + Z[1] * q + up[1] * h, at[2] + X[2] * p + Z[2] * q + up[2] * h]
+}
+function curve(deg, len) {                  // four lean angles, walked into a smooth spine
+  const M = 30, pts = [[0, 0]]
+  for (let i = 0; i < M + 3; i++) {
+    const v = (i + .5) / M, j = v < .25 ? 0 : v < .6 ? 1 : 2, a = [0, .25, .6, 1][j], b = [.25, .6, 1][j]
+    const g = mix(deg[j], deg[j + 1], ease(a, b, v)) * Math.PI / 180, q = pts[i]
+    pts.push([q[0] + Math.cos(g) * len / M, q[1] + Math.sin(g) * len / M])
+  }
+  return v => { const f = Math.min(v * M, M + 2), i = Math.floor(f), p = pts[i], q = pts[i + 1]; return [mix(p[0], q[0], f - i), mix(p[1], q[1], f - i)] }
+}
+</script>
+<script id="piece">
+// A letter that was never sent, turned into a rose.
+// Everything you see is made here, with maths.
+
+// ---------- the words: change these to your own
+const TITLE = ['There is a letter', 'I never sent you']
+const LETTER = ['Out of seven billion', 'smiles, yours is',
+                'still my', 'favorite']
+const ENDING = 'this one is yours'
+
+// ---------- when things happen, in seconds
+const TOUCH = 1.5, OPEN = 2, RISE = 2.6, WRITE = 3.5
+const BURN = 11.8, HEART = 13.6, GATHER = 15.4, BUD = 16.4
+const BLOOM = 17.1, SAY = 20.5, END = 23
+
+// ---------- the rose: petals set at the golden angle
+const PETALS = 44, GOLDEN = 2.39996
+const HEAD = [0, .1, 0], UP = unit([.05, .86, .5])
+
+function petal(i, t) {
+  const k = (i + .5) / PETALS              // 0 at the heart, 1 outside
+  const late = (1 - k) * .9                // the outside opens first
+  const o = ease(BLOOM + late, BLOOM + 2 + late, t) * .97
+          + .03 * Math.sin(t * .9 + i) * ease(BLOOM + 3, BLOOM + 4, t)
+  const spine = curve([mix(40, mix(82, 6, k), o), mix(84, mix(92, 24, k), o),
+                       mix(97, mix(88, 15, k), o), mix(112, mix(62, -32, k), o)],
+                      mix(mix(.28, .42, k), mix(.2, .6, k), o))
+  const wide = mix(mix(.09, .17, k), mix(.1, .29, k), o)
+  const turn = i * GOLDEN
+  sheet(14, 18, (u, v) => {
+    const V = v * (1 - .15 * u * u + .05 * (1 - Math.abs(u)) ** 2)
+    const half = wide * Math.sin(Math.PI * (.05 + .8 * v ** .9)) ** .55
+    let [r, h] = spine(V); r += .02 + .035 * k
+    const R = mix(Math.max(r, .03), .1 + .34 * k, o), a = u * half / R
+    const ruffle = .016 * o * k * Math.sin(u * 6 + i * 2) * v ** 4
+    return around(HEAD, UP, turn, r - R + R * Math.cos(a), R * Math.sin(a),
+                  h + .09 * (1 - k) * o - .03 * k + ruffle + .35 * o * k * (u * half) ** 2)
+  }, (u, v) => {
+    const vein = 1 - .05 * Math.abs(Math.sin(u * 17)) * v
+    const lit = (.16 + .84 * v ** 1.15) * vein * (.72 + .28 * k)
+    return [1 * lit, (.07 + .07 * v ** 3) * lit, (.27 + .06 * v) * lit]
+  }, 1)
+}
+
+function sepal(i) {
+  const spine = curve([10, -35, -62, -50], .34)
+  sheet(4, 14, (u, v) => {
+    const w = .05 * Math.sin(Math.PI * (.2 + .8 * v)), [r, h] = spine(v)
+    return around(HEAD, UP, i * TAU / 5 + .5, r + .03, u * w, h - .03 + u * u * .012)
+  }, (u, v) => shade([.07, .24, .14], [.16, .46, .28], v), 0)
+}
+
+const STEM = [[.02, -1.3, 0], [.1, -.7, -.04], [-.07, -.3, -.06], [0, .08, 0]]
+const stemAt = v => bezier(...STEM, v)
+
+function stem() {
+  sheet(10, 30, (u, v) => {
+    const r = .024 + .03 * Math.max(0, v - .93) / .07
+    const a = u * Math.PI, p = stemAt(v * 1.32 - .32)   // on past the edge
+    return [p[0] + r * Math.cos(a), p[1], p[2] + r * Math.sin(a)]
+  }, (u, v) => shade([.05, .17, .1], [.12, .36, .2], v), 0)
+}
+
+function leaf(v0, side, length, lift) {
+  const root = stemAt(v0), tip = add(root, [side * length, lift, .22])
+  const mid = add(mix3(root, tip, .5), [0, .1, .04])
+  sheet(10, 44, (u, v) => {
+    const p = bezier(root, mid, mid, tip, v), saw = 1 - .1 * (v * 13 % 1)
+    const w = .105 * Math.sin(Math.PI * Math.min(1, .03 + .97 * v) ** .8) ** .9 * saw
+    return add(p, [0, u * w * .8, -u * w * .75 - Math.abs(u) * w * .3])
+  }, (u, v) => {
+    const rib = Math.abs(u) < .08 ? 1.3 : 1 - .16 * (Math.sin((v * 9 - Math.abs(u) * 2) * 6) > .8)
+    return shade([.05, .2, .12], [.17, .5, .31], Math.abs(u) * .6 + v * .3, rib)
+  }, 0)
+}
+
+function rose(t) {
+  for (let i = 0; i < PETALS; i++) petal(i, t)
+  for (let i = 0; i < 5; i++) sepal(i)
+  stem(); leaf(.56, 1, .46, .0); leaf(.37, -1, .4, -.02)
+}
+
+// ---------- embers: the letter, then a heart, then a rose
+const EMBERS = 14000
+
+function heartCurve(a) {
+  const c = Math.cos
+  return [16 * Math.sin(a) ** 3 / 34,
+          (13 * c(a) - 5 * c(2 * a) - 2 * c(3 * a) - c(4 * a)) / 34 + .07]
+}
+
+function ember(i) {
+  const from = [rand(-.4, .4), rand(-.46, .38)]
+  let a = rand(0, TAU)
+  while (rand(0, 1) > Math.sin(a) ** 2) a = rand(0, TAU)   // spread evenly
+  const edge = i % 5 < 3
+  const k = edge ? 1 + rand(-.05, .05) * rand(0, 1) : Math.sqrt(rand(0, .9))
+  const [hx, hy] = heartCurve(a)
+  return [...from, hx * k, .03 + (hy - .03) * k, edge ? 1 : .3]
+}
+
+// ---------- the envelope, woven out of handwriting
+function envelope(t, idle) {
+  const gone = ease(RISE + .5, WRITE, t)
+  if (gone >= 1) return
+  const flap = ease(OPEN, RISE, t)
+  const y = 335 + 4 * Math.sin(idle * 1.6) + 190 * gone ** 2
+  x.globalAlpha = 1 - gone
+  x.drawImage(WEAVE.back, 184, y, 272, 180)
+  if (flap > .5) fold(y, flap)
+  x.globalAlpha = 1
+  paper(t, y)
+  x.globalAlpha = 1 - gone
+  x.drawImage(WEAVE.front, 184, y, 272, 180)
+  if (flap <= .5) fold(y, flap)
+  seal(t, idle, y + 100)
+  x.globalAlpha = 1
+}
+
+function fold(y, k) {
+  x.save(); x.translate(184, y); x.scale(1, Math.cos(k * Math.PI))
+  x.drawImage(WEAVE.flap, 0, 0, 272, 104); x.restore()
+}
+
+function seal(t, idle, y) {
+  const k = ease(TOUCH, OPEN + .1, t)
+  if (k >= 1) return
+  const beat = 1 + .07 * Math.max(0, Math.sin(idle * 5.2)) ** 6 + .25 * k
+  for (const side of [-1, 1]) {            // the heart breaks in two
+    x.save(); x.globalAlpha = 1 - k; x.translate(320 + side * k * 46, y + k * k * 40)
+    x.rotate(side * k * .7); x.scale(beat, beat)
+    x.beginPath(); x.moveTo(0, -60)
+    for (let j = 0; j <= 8; j++) x.lineTo((j % 2 ? 5 : -5) * (t > TOUCH), -48 + j * 12)
+    x.lineTo(side * 90, 60); x.lineTo(side * 90, -60); x.clip()
+    x.shadowColor = '#ff1f55'; x.shadowBlur = 26 * px
+    const g = x.createRadialGradient(-13, -14, 2, 0, 0, 46)
+    g.addColorStop(0, '#ff8fa6'); g.addColorStop(.25, '#e8234f'); g.addColorStop(1, '#7c0524')
+    x.fillStyle = g; heartPath(2.3); x.fill(); x.restore()
+  }
+}
+
+// ---------- the letter writes itself, then burns
+function paper(t, y) {
+  if (t < OPEN || t > HEART) return
+  const up = ease(RISE, WRITE - .1, t), top = mix(y + 6, 226, up)
+  const line = burnt(t)
+  x.save(); x.beginPath(); x.rect(0, 0, 640, up < 1 ? y + 178 : 700); x.clip()
+  if (t > BURN) { x.beginPath(); x.moveTo(190, 200); edge(line, 0); x.lineTo(450, 200); x.clip() }
+  const g = x.createLinearGradient(0, top, 0, top + 270)
+  g.addColorStop(0, '#f8f0df'); g.addColorStop(1, '#dcc7a3')
+  x.fillStyle = g; x.fillRect(193, top, 254, 270)
+  x.font = '600 29px "Dancing Script",cursive'; x.textAlign = 'center'; x.fillStyle = '#4a2420'
+  LETTER.forEach((words, i) => {
+    const k = (t - WRITE - i) / .95
+    if (k <= 0) return
+    const w = x.measureText(words).width
+    x.save(); x.beginPath(); x.rect(310 - w / 2, top, (w + 20) * Math.min(1, k), 270); x.clip()
+    x.fillText(words, 320, top + 72 + i * 46); x.restore()
+  })
+  if (t > BURN) { x.beginPath(); x.rect(193, top, 254, 270); x.clip(); char(line) }
+  x.restore()
+  if (t > BURN) flame(line, t)
+}
+const burnt = t => mix(515, 205, ((t - BURN) / (HEART - BURN - .1)) ** 1.15 || 0)
+
+function edge(line, lift) {
+  for (let i = 0; i <= 64; i++) {
+    const c = 190 + i * 260 / 64, n = c * .05 + line * .012
+    x.lineTo(c, line - lift + 7 * Math.sin(n * 1.3) + 5 * Math.sin(n * 2.9 + 1) + 4 * Math.abs(Math.sin(n * 5.3)))
+  }
+}
+function char(line) {
+  for (const [w, c] of [[64, '#8a4a1a30'], [40, '#6b2f0e66'], [22, '#3a1606cc'], [9, '#140500']]) {
+    x.beginPath(); edge(line, 0); x.lineWidth = w; x.strokeStyle = c; x.stroke()
+  }
+}
+function flame(line, t) {
+  x.save(); x.globalCompositeOperation = 'lighter'
+  x.globalAlpha = .75 + .25 * Math.sin(t * 31)
+  x.beginPath(); x.rect(188, 224, 264, 476); x.clip()
+  for (const [w, c] of [[16, '#ff4a1020'], [7, '#ff7a2070'], [2.2, '#ffe0a0']]) {
+    x.beginPath(); edge(line, 0); x.lineWidth = w; x.strokeStyle = c; x.stroke()
+  }
+  x.restore()
+}
+
+// ---------- loose things in the air
+const DUST = many(150, () => ({ a: rand(0, TAU), r: rand(120, 265), s: rand(.03, .12),
+                                c: 'abcdefghilmnorstuvy'[rand(0, 19) | 0], z: rand(7, 13) }))
+function dust(t, idle) {
+  const out = ease(OPEN, WRITE, t)
+  if (out >= 1) return
+  x.font = 'italic 12px "Cormorant Garamond",serif'; x.fillStyle = '#e9d9d4'
+  for (const d of DUST) {
+    const a = d.a + idle * d.s, r = d.r * (1 + out * .5)
+    x.globalAlpha = (1 - out) * (.25 + .3 * Math.sin(idle * 2 + d.a * 9))
+    if (x.globalAlpha < .99) x.fillText(d.c, 320 + r * Math.cos(a), 420 + r * .72 * Math.sin(a))
+  }
+  x.globalAlpha = 1
+}
+
+const WIND = many(34, i => ({ t0: BLOOM + .6 + i * .13, x: rand(-90, 540), v: rand(85, 215),
+                               w: rand(0, TAU), big: i % 3 === 0 }))
+function wind(t) {
+  for (const p of WIND) {
+    const a = (t - p.t0) % 15
+    if (t < p.t0) continue
+    const X = p.x + a * 24 + 26 * Math.sin(a + p.w), Y = -240 + a * p.v
+    if (Y > 940) continue
+    x.save(); x.translate(X, Y); x.globalAlpha = .9 * ease(0, 1, a)
+    if (p.big) {
+      x.rotate(a * 1.3 + p.w); x.scale(1, .35 + .6 * Math.abs(Math.sin(a * 1.9 + p.w)))
+      x.beginPath(); x.moveTo(0, 9); x.bezierCurveTo(-13, 0, -8, -11, 0, -8); x.bezierCurveTo(8, -11, 13, 0, 0, 9)
+      x.fillStyle = '#e8386a'; x.fill()
+    } else {
+      x.globalCompositeOperation = 'lighter'; x.drawImage(SPARK, -5.5, -5.5, 11, 11)
+    }
+    x.restore()
+  }
+}
+
+function caption(words, y, size, alpha) {
+  if (alpha <= 0) return
+  x.globalAlpha = alpha; x.textAlign = 'center'; x.fillStyle = '#f3e4e0'
+  x.font = `italic 500 ${size}px "Cormorant Garamond",serif`
+  x.fillText(words, 320, y); x.globalAlpha = 1
+}
+
+// ---------- heartbeats and burning paper, made in the browser
+function score(ac, out, from) {
+  const at = s => ac.currentTime + s - from
+  const thump = (s, f, vol, len, slide) => {
+    if (s < from) return
+    const o = ac.createOscillator(), g = ac.createGain()
+    o.frequency.setValueAtTime(f, at(s))
+    o.frequency.exponentialRampToValueAtTime(slide, at(s) + len)
+    g.gain.setValueAtTime(.0001, at(s)); g.gain.exponentialRampToValueAtTime(vol, at(s) + .015)
+    g.gain.exponentialRampToValueAtTime(.0001, at(s) + len)
+    o.connect(g).connect(out); o.start(at(s)); o.stop(at(s) + len + .05)
+  }
+  for (const s of [.25, .5, 1.25, TOUCH, HEART + .5, HEART + .75, HEART + 1.45, HEART + 1.7]) thump(s, 95, .5, .3, 38)
+  const n = ac.sampleRate * 2 | 0, b = ac.createBuffer(1, n, ac.sampleRate), d = b.getChannelData(0)
+  for (let i = 0, pop = 0; i < n; i++) {   // paper burning
+    if (Math.random() < .0009) pop = Math.random()
+    d[i] = (Math.random() * 2 - 1) * (.06 + pop) * Math.sin(Math.PI * i / n); pop *= .992
+  }
+  if (from < BURN) {
+    const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain()
+    s.buffer = b; f.type = 'bandpass'; f.frequency.value = 2600; g.gain.value = .5
+    s.connect(f).connect(g).connect(out); s.start(at(BURN))
+  }
+}
+</script>
+<script id="engine">
+const $ = id => document.getElementById(id)
+const rec = new URLSearchParams(location.search).has('rec')
+const x = $('ink').getContext('2d'), gl = $('gl').getContext('webgl2', { antialias: true, alpha: true })
+let px = 1, yaw = 0
+function heartPath(s) {
+  x.beginPath()
+  for (let i = 0; i <= 60; i++) { const a = i / 60 * TAU, c = Math.cos; x.lineTo(16 * Math.sin(a) ** 3 * s, -(13 * c(a) - 5 * c(2 * a) - 2 * c(3 * a) - c(4 * a)) * s) }
+  x.closePath()
+}
+// ---- offscreen pictures ----
+function picture(w, h, f) { const c = document.createElement('canvas'); c.width = w * 3; c.height = h * 3; const g = c.getContext('2d'); g.scale(3, 3); f(g); return c }
+const SPARK = picture(18, 18, g => { const r = g.createRadialGradient(9, 9, 0, 9, 9, 9); r.addColorStop(0, '#ffd9e2'); r.addColorStop(.25, '#ff6f96'); r.addColorStop(1, '#ff2a6000'); g.fillStyle = r; g.fillRect(0, 0, 18, 18) })
+let WEAVE
+function weave() {
+  const text = [...TITLE, ...LETTER].join(' ').toLowerCase()
+  const part = (h, polys, tone) => picture(272, h, g => {
+    for (const poly of polys) {
+      g.save(); g.beginPath(); poly.forEach(p => g.lineTo(...p)); g.closePath(); g.fillStyle = tone; g.fill(); g.clip()
+      g.font = '5px "JetBrains Mono",monospace'
+      for (let y = 2; y < h + 4; y += 3.6) for (let c = -rand(0, 9), i = rand(0, 60) | 0; c < 272; c += 3) { g.fillStyle = `rgba(240,225,222,${rand(.08, .6)})`; g.fillText(text[i++ % text.length], c, y) }
+      g.restore()
+      for (let j = 0; j < 3; j++) { g.beginPath(); poly.concat([poly[0]]).forEach(p => g.lineTo(p[0] + rand(-.8, .8), p[1] + rand(-.8, .8))); g.lineWidth = 1; g.strokeStyle = '#f5e6e2a0'; g.stroke() }
+    }
+  })
+  WEAVE = {
+    back: part(180, [[[1, 1], [271, 1], [271, 179], [1, 179]]], '#0c090a'),
+    front: part(180, [[[1, 1], [136, 100], [1, 179]], [[271, 1], [136, 100], [271, 179]], [[1, 179], [136, 88], [271, 179]]], '#171214'),
+    flap: part(104, [[[1, 1], [271, 1], [136, 102]]], '#1d1719')
+  }
+}
+// ---- mesh, rebuilt while it moves ----
+const V = new Float32Array(4e5), I = new Uint32Array(3e5)
+let nv = 0, ni = 0
+function sheet(nu, nw, pos, col, mat) {
+  const P = [], w = nu + 1
+  for (let j = 0; j <= nw; j++) for (let i = 0; i <= nu; i++) P.push(pos(i / nu * 2 - 1, j / nw))
+  const at = (i, j) => P[Math.min(nw, Math.max(0, j)) * w + Math.min(nu, Math.max(0, i))]
+  for (let j = 0; j <= nw; j++) for (let i = 0; i <= nu; i++) {
+    const o = (nv + j * w + i) * 10
+    V.set(at(i, j), o); V.set(unit(cross(sub(at(i + 1, j), at(i - 1, j)), sub(at(i, j + 1), at(i, j - 1)))), o + 3)
+    V.set(col(i / nu * 2 - 1, j / nw), o + 6); V[o + 9] = mat
+  }
+  for (let j = 0; j < nw; j++) for (let i = 0; i < nu; i++) {
+    const a = nv + j * w + i
+    I[ni++] = a; I[ni++] = a + 1; I[ni++] = a + w; I[ni++] = a + 1; I[ni++] = a + w + 1; I[ni++] = a + w
+  }
+  nv += w * (nw + 1)
+}
+// ---- WebGL ----
+function program(vs, fs) {
+  const p = gl.createProgram()
+  for (const [k, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const h = gl.createShader(k); gl.shaderSource(h, '#version 300 es\nprecision highp float;' + s); gl.compileShader(h)
+    if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h))
+    gl.attachShader(p, h)
+  }
+  ;['pos', 'nor', 'col', 'mat'].forEach((n, i) => gl.bindAttribLocation(p, i, n))
+  ;['src', 'goal', 'hue', 'rnd'].forEach((n, i) => gl.bindAttribLocation(p, i + 4, n))
+  gl.linkProgram(p); return Object.assign(p, { u: n => gl.getUniformLocation(p, n) })
+}
+const VIEW = `uniform float yaw;vec3 turn(vec3 p){float c=cos(yaw),s=sin(yaw);return vec3(c*p.x+s*p.z,p.y,c*p.z-s*p.x);}
+  vec4 lens(vec3 p){return vec4(p.x,p.y*.5625,-p.z*.4,1.-p.z*.13);}
+  const vec3 L=normalize(vec3(-.35,.9,.62)),LX=normalize(cross(vec3(0,1,0),L)),LY=cross(L,LX);
+  vec3 sun(vec3 p){return vec3(dot(p,LX),dot(p,LY),-dot(p,L))/1.5;}`
+const SM = 2048
+let solid, cast, dots, depth, shadowFB, vb, ib, vao, dotVao
+function setup() {
+  cast = program(VIEW + `in vec3 pos;void main(){gl_Position=vec4(sun(turn(pos)),1);}`, `void main(){}`)
+  solid = program(VIEW + `in vec3 pos,nor,col;in float mat;out vec3 n,c,q,w,raw;out float m;
+    void main(){raw=pos;w=turn(pos);n=turn(nor);c=col;m=mat;q=sun(w)*.5+.5;gl_Position=lens(w);}`,
+  VIEW + `in vec3 n,c,q,w,raw;in float m;out vec4 o;uniform float show;uniform highp sampler2D dep;
+    float hash(vec3 p){p=fract(floor(p*190.)*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
+    void main(){if(hash(raw)>show)discard;
+      vec3 N=normalize(n);if(N.z<0.)N=-N;
+      float s=0.;for(int i=-2;i<3;i++)for(int j=-2;j<3;j++)s+=step(q.z-.006,texture(dep,q.xy+vec2(i,j)*1.6/${SM}.).r);s/=25.;
+      float d=max(dot(N,L)*.8+.2,0.),rim=pow(1.-N.z,2.5);
+      float through=m*.16*max(dot(-N,L)+.5,0.);
+      float fade=mix(1.,smoothstep(-1.5,-.1,w.y),.7);
+      vec3 a=c*(vec3(1.14,1.04,1.06)*(d*d*.35+d*.72)*(mix(.3,1.,s)+through)+mix(vec3(.5,.5,.5),vec3(.2,.16,.22),m)+.1*N.y);
+      a+=mix(vec3(.05,.12,.09),vec3(.42,.05,.16),m)*rim*(.3+.7*s)*dot(c,vec3(.6));
+      a+=m*vec3(.5,.2,.28)*pow(max(dot(N,normalize(L+vec3(0,0,1))),0.),26.)*s*.13;
+      o=vec4(a*fade,1);}`)
+  dots = program(VIEW + `in vec4 src;in vec3 goal,hue;in vec4 rnd;out vec3 c;out float al;uniform float t,size;
+    float e(float a,float b){return smoothstep(a,b,t);}
+    void main(){
+      float y=(src.y+.46)/.84,born=${'BURN_'}+.1+y*1.55+rnd.x*.12,age=t-born;
+      vec2 up=src.xy+vec2(sin(age*3.+rnd.y*6.3)*.07,age*(-.05-.1*rnd.z)+.03*sin(age*5.+rnd.w*9.))*min(age,1.);
+      float h=e(${'HEART_'}-1.+rnd.y*.6,${'HEART_'}+.35+rnd.y*.5);
+      vec2 beat=src.zw*(1.+.05*pow(max(sin((t-${'HEART_'})*6.6),0.),6.));
+      vec3 p=vec3(mix(up,beat,h),.0);
+      float g=e(${'GATHER_'}+rnd.z*.5,${'GATHER_'}+.75+rnd.z*.6);
+      float sw=sin(g*3.1416);vec3 to=turn(goal);
+      p=mix(p,to,g)+vec3(sin(rnd.w*6.3+t*2.),cos(rnd.x*6.3+t*2.),0)*(.1*sw+.004);
+      vec3 fire=mix(vec3(1,.55,.15),vec3(1,.25,.1),rnd.w);
+      c=mix(mix(fire,vec3(.95,.2,.38),h),hue,g);
+      float live=step(0.,age)*(1.-e(${'BUD_'}+.1+rnd.x*.5,${'BUD_'}+.8+rnd.x*.7));
+      al=live*mix(mix(.85*exp(-max(age-.5,0.)*.6),rnd.y*.0+.42*(abs(fract(rnd.w*5.)-.5)+.6),h),.5,g);
+      gl_Position=lens(p);gl_PointSize=size*mix(1.1,2.5,rnd.x*rnd.x)*mix(1.25,1.,h);
+    }`.replace(/(BURN|HEART|GATHER|BUD)_/g, (_, n) => ({ BURN, HEART, GATHER, BUD })[n].toFixed(3)),
+  `in vec3 c;in float al;out vec4 o;void main(){float d=length(gl_PointCoord-.5)*2.;float a=smoothstep(1.,.2,d)*al;o=vec4(c*a,a*.5);}`)
+  depth = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, depth)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SM, SM, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null)
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST)
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE)
+  shadowFB = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFB)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0); gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE)
+  vao = gl.createVertexArray(); gl.bindVertexArray(vao)
+  vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, V.byteLength, gl.DYNAMIC_DRAW)
+  ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I.byteLength, gl.DYNAMIC_DRAW)
+  ;[[3, 0], [3, 12], [3, 24], [1, 36]].forEach(([n, o], i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 40, o) })
+  // every ember is promised a place on the closed bud
+  nv = ni = 0; rose(BUD)
+  const petals = PETALS * 14 * 18 * 2, all = ni / 3, E = new Float32Array(EMBERS * 14)
+  for (let i = 0; i < EMBERS; i++) {
+    const [sx, sy, hx, hy, w] = ember(i)
+    const f = (i % 20 < 11 ? rand(petals * .55, petals) : rand(petals, all)) | 0
+    const a = Math.sqrt(rand(0, 1)), b = rand(0, 1), k = [1 - a, a * (1 - b), a * b], g = [0, 0, 0], c = [0, 0, 0]
+    for (let j = 0; j < 3; j++) for (let d = 0; d < 3; d++) { g[d] += k[j] * V[I[f * 3 + j] * 10 + d]; c[d] += k[j] * V[I[f * 3 + j] * 10 + 6 + d] }
+    E.set([sx, sy, hx, hy, ...g, c[0] * .8 + .12, c[1] * .8 + .08, c[2] * .8 + .1, rand(0, 1) * (w < 1 ? .6 : 1), rand(0, 1), rand(0, 1), rand(0, 1)], i * 14)
+  }
+  dotVao = gl.createVertexArray(); gl.bindVertexArray(dotVao)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, E, gl.STATIC_DRAW)
+  ;[[4, 0], [3, 16], [3, 28], [4, 40]].forEach(([n, o], i) => { gl.enableVertexAttribArray(i + 4); gl.vertexAttribPointer(i + 4, n, gl.FLOAT, false, 56, o) })
+}
+let drag = 0
+function draw(t, idle) {
+  const k = Math.min(devicePixelRatio || 1, 2.5), W = Math.round($('stage').clientWidth * k), H = Math.round(W * 16 / 9)
+  for (const c of [$('gl'), $('ink')]) if (c.width !== W || c.height !== H) { c.width = W; c.height = H }
+  px = W / 640
+  yaw = drag + .09 * Math.sin(idle * .5) + .5 * (1 - ease(BUD, BLOOM + 2.6, t))
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clearColor(0, 0, 0, 0); gl.viewport(0, 0, W, H); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+  const show = ease(BUD, BLOOM + .3, t) * 1.02
+  if (show > 0) {
+    nv = ni = 0; rose(t)
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferSubData(gl.ARRAY_BUFFER, 0, V, 0, nv * 10); gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, I, 0, ni)
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFB); gl.viewport(0, 0, SM, SM); gl.clear(gl.DEPTH_BUFFER_BIT)
+    gl.useProgram(cast); gl.uniform1f(cast.u('yaw'), yaw); gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.bindTexture(gl.TEXTURE_2D, depth)
+    gl.useProgram(solid); gl.uniform1f(solid.u('yaw'), yaw); gl.uniform1f(solid.u('show'), show); gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0)
+  }
+  if (t > BURN && t < BLOOM + 1.2) {
+    gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE)
+    gl.useProgram(dots); gl.bindVertexArray(dotVao); gl.uniform1f(dots.u('yaw'), yaw); gl.uniform1f(dots.u('t'), t); gl.uniform1f(dots.u('size'), px * 1.5)
+    gl.drawArrays(gl.POINTS, 0, EMBERS)
+  }
+  x.setTransform(px, 0, 0, px, 0, 219 * px); x.clearRect(0, -219, 640, 1138)   // the story sits mid-screen
+  dust(t, idle)
+  if (t < WRITE) envelope(t, idle); else paper(t, 700)
+  wind(t)
+  TITLE.forEach((s, i) => caption(s, 155 + i * 31, 25, 1 - ease(RISE, RISE + .5, t)))
+  if (!rec) caption('touch the heart', 556, 18, (.5 + .25 * Math.sin(idle * 3)) * (1 - ease(TOUCH, TOUCH + .3, t)))
+  caption(ENDING, 634, 26, ease(SAY, SAY + 1, t))
+  $('glow').style.opacity = .75 + .25 * ease(BLOOM, BLOOM + 2, t) + .03 * Math.sin(idle * 2)
+}
+// ---- run ----
+let clock = 0, idle = 0, last = 0, touched = false, held = false, muted = false, ac, master
+const HOLD = TOUCH - .05, song = $('song')
+let from = 0                            // seconds into the song to begin from
+function play() {
+  touched = true; clock = Math.max(clock, HOLD)
+  song.currentTime = from + clock; song.play().catch(() => {})
+  try { ac?.close(); ac = new AudioContext(); master = ac.createGain(); master.gain.value = muted ? 0 : .8; master.connect(ac.destination); score(ac, master, clock) } catch {}
+}
+$('stage').onpointerdown = e => { if (!touched) return play(); held = true; $('stage').setPointerCapture(e.pointerId) }
+$('stage').onpointermove = e => { if (held) drag += e.movementX / $('stage').clientWidth * 4 }
+$('stage').onpointerup = $('stage').onpointercancel = () => { held = false }
+$('mute').onclick = () => { muted = song.muted = !muted; $('mute').textContent = muted ? 'unmute' : 'mute'; if (master) master.gain.value = muted ? 0 : .8 }
+$('replay').onclick = () => { song.pause(); ac?.close(); ac = master = null; clock = idle = drag = 0; touched = false }
+onkeydown = e => { if (e.target.tagName !== 'BUTTON' && (e.key === ' ' || e.key === 'Enter') && !touched) { e.preventDefault(); play() } }
+function loop(now) {
+  const d = Math.min(.1, (now - last) / 1000); last = now; idle += d
+  clock = touched ? clock + d : Math.min(HOLD, clock + d)
+  if (!held) { drag = ((drag + Math.PI) % TAU + TAU) % TAU - Math.PI; drag *= .985 }
+  draw(clock, idle); requestAnimationFrame(loop)
+}
+window.soundtrack = async () => {           // the same score, as a WAV, for the film
+  const oc = new OfflineAudioContext(1, 44100 * END, 44100), g = oc.createGain(); g.gain.value = .8; g.connect(oc.destination); score(oc, g, 0)
+  const f = (await oc.startRendering()).getChannelData(0), b = new DataView(new ArrayBuffer(44 + f.length * 2)), s = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)))
+  s(0, 'RIFF'); b.setUint32(4, 36 + f.length * 2, true); s(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true)
+  b.setUint32(24, 44100, true); b.setUint32(28, 88200, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); s(36, 'data'); b.setUint32(40, f.length * 2, true)
+  let peak = 0; f.forEach((v, i) => { peak = Math.max(peak, Math.abs(v)); b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true) })
+  const u = new Uint8Array(b.buffer); let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192))
+  window.peak = peak; return btoa(t)
+}
+async function start() {
+  if (!gl) { caption('This page needs WebGL 2.', 350, 24, 1); return }
+  const fonts = ['600 29px "Dancing Script"', 'italic 500 25px "Cormorant Garamond"', '5px "JetBrains Mono"']
+  await Promise.race([Promise.allSettled(fonts.map(f => document.fonts.load(f))), new Promise(r => setTimeout(r, 2500))])
+  weave(); setup()
+  if (rec) { document.body.classList.add('rec'); window.seek = t => draw(t, t); window.ready = true; return }
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { touched = true; clock = idle = END }
+  requestAnimationFrame(t => { last = t; loop(t) })
+}
+start()
+</script>
+</body>
+</html>

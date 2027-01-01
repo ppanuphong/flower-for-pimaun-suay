@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tulips from rain</title>
+<meta name="claude:search" content="A generative animation of a bouquet of fifteen tulips built out of tiny letters on black. Rain falls, stems grow, the bunch is wrapped and tied, then sunshine and a rainbow open the flowers. Drag to turn the bouquet, replay or pause, with music. ASCII art, creative coding, flower bouquet.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color-scheme:dark;overflow:hidden}
+body{display:grid;place-items:center;font-family:"JetBrains Mono",Menlo,Consolas,monospace}
+#frame{position:relative;width:min(100vw,56.25vh);width:min(100vw,56.25dvh);aspect-ratio:9/16;container-type:inline-size;overflow:hidden;color:#8b8d96}
+#stage{position:absolute;inset:0;touch-action:pan-y;cursor:grab}
+#stage:active{cursor:grabbing}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#bar{position:absolute;left:0;right:0;bottom:2cqw;display:flex;justify-content:center;gap:4cqw;font-size:max(12px,2.2cqw);opacity:.55;transition:opacity .3s}
+#bar:hover,#bar:focus-within{opacity:1}
+button{all:unset;cursor:pointer;color:#f5a3b5;padding:1.5cqw}
+button:focus-visible{outline:1px solid #f5a3b5}
+.rec #bar{display:none}
+</style>
+</head>
+<body>
+<main id="frame">
+  <div id="stage"><canvas id="gl"></canvas><canvas id="fx"></canvas></div>
+  <div id="bar"><button id="pause">pause</button><button id="replay">replay</button></div>
+  <audio id="song" preload="auto"></audio>
+</main>
+
+<script id="engine">
+// ---- small maths ----
+var TAU = Math.PI * 2, BUD, TULIP, LEAF, STEM, PAPER, BOW, WAX, seed
+function rand(a, b) { seed = ((seed ?? 9) * 48271) % 2147483647; return a + (b - a) * seed / 2147483647 }
+function many(n, f) { return Array.from({ length: n }, (_, i) => f(i)) }
+function mix(a, b, k) { return a + (b - a) * k }
+function ease(a, b, t) { const k = Math.min(1, Math.max(0, (t - a) / (b - a))); return k * k * (3 - 2 * k) }
+</script>
+
+<script id="piece">
+// Fifteen tulips, grown from a few seconds of rain.
+// Drops fall on a black screen. Where they land, stems
+// come up, are gathered into a leaning bunch, wrapped in
+// paper and tied with a bow. Then the sun breaks through,
+// a faint rainbow stands behind them, and they open wide.
+
+const N = 15, DURATION = 15
+const COLS = 216, ROWS = 213            // the page is letters
+const SUN = 6.5, NOON = 8, DIM = 9.5, GONE = 11.2
+const WORDS = ['tulip', 'leaf', 'stem', 'paper', 'bow',
+               'wax', 'rain', 'petal', 'rainbow']
+const SLANT = -.25                      // the bunch leans right
+
+const PINK = [.95, .40, .45], GOLD = [.98, .74, .13]
+const LILAC = [.64, .47, .85], CREAM = [.95, .88, .66]
+const CORAL = [.97, .40, .11]
+const DYE = [CREAM, PINK, CORAL, GOLD, LILAC,         // back
+             GOLD, LILAC, CREAM, CORAL, PINK,         // middle
+             CORAL, PINK, GOLD, CREAM, LILAC]         // front
+
+// ------------------------------------------------- rain
+const DROPS = 170, SPEED = 330
+const FALLS = many(DROPS, () => rand(-.35, 2.15))
+const WHERE = many(DROPS, () => rand(6, 210))
+const GROUND = many(DROPS, () => rand(151, 164))
+
+function rain(t) {
+  // thin streaks come down fast; each ends in a splash
+  for (let i = 0; i < DROPS; i++) {
+    const r = (t - FALLS[i]) * SPEED, end = GROUND[i]
+    if (r <= 0) continue
+    for (let k = 0; k < 14; k++)
+      if (r - k > 0 && r - k < end) wet(r - k, WHERE[i], 1 - k / 14)
+    splash((r - end) / SPEED / .28, end, WHERE[i])
+  }
+}
+
+function splash(a, r, c) {
+  // a: how far through its short life the splash is
+  if (a <= 0 || a >= 1) return
+  for (const [x, y] of [[-1, 2], [-.5, 4], [.5, 4], [1, 2]])
+    wet(r - 5 * a * (1 - a) * y, c + x * 7 * a, 1 - a)
+}
+
+// --------------------------------------------- sunshine
+function sunshine(t) {
+  // 0 at night, 1 at noon, and back again
+  return ease(SUN, NOON, t) * (1 - ease(DIM, GONE, t))
+}
+
+function rainbow(t) {
+  return .75 * ease(SUN + .6, NOON + .3, t) * (1 - ease(DIM, GONE - .3, t))
+}
+
+// ----------------------------------------------- tulips
+const ROW = many(N, i => (i * 7) % N - (N - 1) / 2)
+const WAKE = many(N, i => .45 + rand(0, .45))
+
+function tulip(i, t) {
+  const grow = ease(WAKE[i], WAKE[i] + 1.3, t)
+  const gather = ease(1.45, 2.45, t)
+  const bloom = ease(1.75 + i * .045, 2.6 + i * .045, t)
+  if (grow <= 0) return 0
+
+  const { at, up } = stem(i, grow, gather, t)
+  const breath = .05 * Math.sin(t * 1.3 + i)
+  const open = bloom * (.22 + breath) + .6 * sunshine(t - i * .02)
+  for (let p = 0; p < 6; p++) petal(at, up, p, DYE[i], bloom, open, i)
+  if (bloom > .5) heart(at, up, bloom)
+  return bloom > .6 ? 1 : 0
+}
+
+function petal(at, up, p, dye, bloom, open, i) {
+  // three petals outside, three tucked in between them
+  const inner = p % 2, size = (.3 + .7 * bloom) * (inner ? .94 : 1)
+  const turn = p * TAU / 6 + i * 1.7
+  const o = open * (inner ? .84 : 1.06)
+  const spine = curve(mix(0, 0, o), mix(50, 22, o), mix(92, 58, o),
+                      mix(109, 74, o), .3 * size)
+  sheet(8, 12, (u, v) => {
+    const half = (.102 + .02 * o) * size *
+                 Math.sin(Math.PI * (.05 + .91 * v ** .8)) ** .62
+    const s = u * half, [r, h] = spine(v)
+    const cup = (4.2 - 1.4 * o) * s * s / size
+    return around(at, up, turn, r - cup, s, h)
+  }, (u, v) => {
+    const vein = 1 - .07 * Math.abs(Math.sin(u * 9))
+    const lit = (.22 + .9 * v ** .9) * vein + .35 * u ** 6 * v
+    return tint(BUD, dye, bloom, lit)
+  }, TULIP)
+}
+
+// ---------------------------------------------- falling
+const LOOSE = many(26, i => ({ t0: 3 + i * .62, x: rand(-10, 200),
+                               v: rand(15, 30), w: rand(0, TAU) }))
+
+function falling(t) {
+  // now and then the wind takes a petal past
+  let n = 0
+  for (const { t0, x, v, w } of LOOSE) {
+    const a = (t - t0) % 16.5                // then it comes round again
+    if (t < t0 || a * v > ROWS) continue
+    const c = x + 9 * Math.sin(a * 1.1 + w) + a * 3, f = a * 2.2 + w
+    for (const [dx, dy] of [[0, 0], [1, 0], [0, 1],
+                            [Math.sin(f) > 0 ? 2 : -1, 0],
+                            [Math.cos(f) > 0 ? 1 : 2, Math.cos(f) > 0 ? -1 : 1]])
+      put(a * v + dy, c + dx, [.97, .52, .56], .95, 7)
+    n++
+  }
+  return n
+}
+
+// ----------------------------------------- all together
+function scene(t) {
+  let out = 0
+  for (let i = 0; i < N; i++) out += tulip(i, t)
+  leaves(ease(1.8, 2.7, t))
+  paper(ease(1.9, 2.6, t))
+  bow(ease(2.2, 2.8, t))
+  waxflower(ease(2.3, 3.0, t))
+  rain(t)
+  return { out, falling: falling(t) }
+}
+</script>
+
+<script id="rest">
+BUD = [.36, .56, .25]
+;[TULIP, LEAF, STEM, PAPER, BOW, WAX] = [0, 1, 2, 3, 4, 5]
+const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k]
+const sub = (a, b) => add(a, b, -1)
+const mix3 = (a, b, k) => [mix(a[0], b[0], k), mix(a[1], b[1], k), mix(a[2], b[2], k)]
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+const unit = a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l] }
+const tint = (a, b, k, m) => { const c = mix3(a, b, k); return [c[0] * m, c[1] * m, c[2] * m] }
+
+// ---- mesh buffer, rebuilt every frame ----
+const V = new Float32Array(9e5), I = new Uint32Array(5e5)
+let nv = 0, ni = 0
+function sheet(nu, nw, pos, col, mat) {
+  const P = []
+  for (let j = 0; j <= nw; j++) for (let i = 0; i <= nu; i++) P.push(pos(i / nu * 2 - 1, j / nw))
+  const w = nu + 1, at = (i, j) => P[Math.min(nw, Math.max(0, j)) * w + Math.min(nu, Math.max(0, i))]
+  for (let j = 0; j <= nw; j++) for (let i = 0; i <= nu; i++) {
+    const n = unit(cross(sub(at(i + 1, j), at(i - 1, j)), sub(at(i, j + 1), at(i, j - 1))))
+    V.set(at(i, j), (nv + j * w + i) * 10); V.set(n, (nv + j * w + i) * 10 + 3)
+    V.set(col(i / nu * 2 - 1, j / nw), (nv + j * w + i) * 10 + 6); V[(nv + j * w + i) * 10 + 9] = mat
+  }
+  for (let j = 0; j < nw; j++) for (let i = 0; i < nu; i++) {
+    const a = nv + j * w + i
+    I.set([a, a + 1, a + w, a + 1, a + w + 1, a + w], ni); ni += 6
+  }
+  nv += w * (nw + 1)
+}
+const blob = (c, rx, ry, rz, col, mat, nu = 8, nw = 6) => sheet(nu, nw, (u, v) => {
+  const a = u * Math.PI, b = v * Math.PI
+  return [c[0] + rx * Math.sin(b) * Math.cos(a), c[1] + ry * Math.cos(b), c[2] + rz * Math.sin(b) * Math.sin(a)]
+}, () => col, mat)
+function basis(up) { const x = unit(cross(up, Math.abs(up[2]) > .9 ? [0, 1, 0] : [0, 0, 1])); return [x, cross(up, x)] }
+function around(at, up, turn, r, s, h) {
+  const [x, z] = up.b ??= basis(up), c = Math.cos(turn), n = Math.sin(turn)
+  const X = r * c - s * n, Z = r * n + s * c
+  return [0, 1, 2].map(k => at[k] + x[k] * X + z[k] * Z + up[k] * h)
+}
+// a petal's spine: lean angles at four points, walked into a curve
+function curve(a, b, c, d, len) {
+  const pts = [[0, 0]], M = 24
+  for (let i = 0; i < M; i++) {
+    const v = (i + .5) / M
+    const g = (v < .25 ? mix(a, b, v / .25) : v < .6 ? mix(b, c, (v - .25) / .35) : mix(c, d, (v - .6) / .4)) * Math.PI / 180
+    const q = pts[i]; pts.push([q[0] + Math.cos(g) * len / M, q[1] + Math.sin(g) * len / M])
+  }
+  return v => pts[Math.round(v * M)]
+}
+
+// ---- the shape of the bunch ----
+const TIE = [-.17, -.55, .06], MID = [.05, .13, 0], PITCH = .72
+function place(th, ph, R) {               // a point on the dome of flowers
+  let x = Math.sin(th) * Math.cos(ph), y = Math.cos(th), z = Math.sin(th) * Math.sin(ph)
+  ;[y, z] = [y * Math.cos(PITCH) - z * Math.sin(PITCH), y * Math.sin(PITCH) + z * Math.cos(PITCH)]
+  ;[x, y] = [x * Math.cos(SLANT) - y * Math.sin(SLANT), x * Math.sin(SLANT) + y * Math.cos(SLANT)]
+  return { p: add(MID, [x, y, z], R), d: [x, y, z] }
+}
+let HEADS, TALL
+function spot(px, py, lift = 0) {         // where a flower seen at px,py sits on the dome
+  const x = (px - 360) / 333, y = (390 - py) / 333, dx = x - .06, dy = y - .36
+  return { p: [x, y, .3 - .85 * dy - .5 * dx * dx + lift * 2], up: unit([dx * .95 + .04, .62 + dy * .8, .62 - dy * .5]) }
+}
+function layout() {
+  HEADS = [[250, 172], [335, 128], [392, 112], [440, 150], [528, 190],
+           [205, 238], [286, 222], [374, 218], [462, 252], [556, 285],
+           [222, 330], [306, 318], [412, 335], [500, 362], [330, 412]].map(([x, y], i) => {
+    const s = spot(x, y, i % 2 * .03); return { p: add(s.p, s.up, -.13), up: s.up }
+  })
+  TALL = many(N, () => rand(.15, .5))
+}
+const bez = (a, b, c, d, s) => { const q = 1 - s; return [0, 1, 2].map(k => q * q * q * a[k] + 3 * q * q * s * b[k] + 3 * q * s * s * c[k] + s * s * s * d[k]) }
+function stem(i, grow, gather, t) {
+  const H = HEADS[i], x = ROW[i] * .048, z = .12 * Math.sin(i * 2.1)
+  const sw = .008 * Math.sin(t * 1.1 + i * .7)
+  const spread = sub(H.p, TIE)
+  const A = mix3([x, -.92, z], [TIE[0] - .1 - spread[0] * .1, -.9 + .03 * Math.sin(i * 5), TIE[2] - spread[2] * .1], gather)
+  const B = mix3([x, -.5, z], [TIE[0] + spread[0] * .03, TIE[1] + .02, TIE[2] + spread[2] * .05], gather)
+  const C = mix3([x * 1.1, -.1, z], add(H.p, H.up, -.3), gather)
+  const D = mix3([x * 1.7, TALL[i], z], add(H.p, [sw, 0, 0]), gather)
+  const g = k => bez(A, B, C, D, k * grow)
+  sheet(6, 16, (u, v) => {
+    const p = g(v), T = unit(sub(g(v + .01), g(v - .01))); T.b = basis(T)
+    return around(p, T, u * Math.PI, .0165, 0, 0)
+  }, (u, v) => tint([.20, .42, .16], [.36, .60, .25], v, .9), STEM)
+  const up = unit(mix3(unit(sub(g(1), g(.95))), H.up, gather))
+  return { at: g(1), up }
+}
+function heart(at, up, k) {
+  blob(add(at, up, .065), .014 * k, .045 * k, .014 * k, [.72, .74, .25], TULIP)
+  for (let a = 0; a < 6; a++) blob(around(at, up, a * TAU / 6, .034, 0, .065), .008, .022, .008, [.25, .14, .12], TULIP, 5, 4)
+}
+function blade(root, tip, bend, w, k, shade) {
+  const c = add(mix3(root, tip, .55), bend), side = unit(cross(sub(tip, root), [.1, .2, 1]))
+  sheet(4, 12, (u, v) => {
+    const p = bez(root, c, c, tip, v * k), s = w * Math.sin(Math.PI * (.12 + .88 * v) ** .9) * u
+    return add(add(p, side, s), [0, 0, 1], -Math.abs(u) * w * -.35)
+  }, (u, v) => tint([.13, .31, .12], [.38, .58, .27], v * .8 + .2 * Math.abs(u), shade), LEAF)
+}
+function leaves(k) {
+  if (k <= 0) return
+  for (let i = 0; i < 13; i++) {          // filling, between the heads
+    const q = spot(215 + (i % 5) * 82 + (i / 5 | 0) * 25, 235 + (i / 5 | 0) * 85, -.17)
+    blade(add(TIE, [0, .1, 0]), q.p, [0, -.04, .02], .06, k, .75)
+  }
+  for (const [x, y, z, w] of [[.52, -.24, .3, .045], [-.36, -.1, .32, .05], [.34, -.1, .42, .05], [.0, -.08, .46, .045], [.66, -.02, .2, .045]])
+    blade(add(TIE, [0, .06, .06]), [x, y, z], [-x * .1, .17, .05], w, k, 1)
+}
+function paper(k) {
+  if (k <= 0) return
+  const span = 2.5 * k                    // open at the front, where the stems show
+  for (const layer of [0, 1]) sheet(44, 10, (u, v) => {
+    const ph = -Math.PI / 2 + u * span + layer * .06, front = Math.max(0, Math.sin(ph))
+    const pleat = .025 * Math.sin(ph * 9 + layer * 2) * v
+    const rim = place(1.33 - front * .1 + pleat * 2, ph, .66 - front * .12 - layer * .05 + .035 * Math.cos(ph * 5 + layer))
+    const p = mix3(add(TIE, [.045 * Math.cos(ph), 0, .045 * Math.sin(ph)]), rim.p, v * (1 - front * .18))
+    return add(p, [0, -.05 * Math.sin(v * Math.PI), -.22 * v * v])
+  }, (u, v) => tint([.50, .58, .64], layer ? [.86, .84, .78] : [.72, .80, .85], v, .95 + .12 * Math.sin(u * 40)), PAPER)
+}
+function bow(k) {
+  if (k <= 0) return
+  const c = add(TIE, [0, -.01, .12]), pink = [.93, .47, .46]
+  for (const s of [-1, 1]) {
+    sheet(18, 14, (u, v) => {              // a puffed loop, pinched at the knot
+      const a = u * Math.PI, r = .1 * k * Math.sin(Math.PI * (.05 + .87 * v ** 1.5)) ** .8
+      const fold = 1 - .22 * Math.exp(-((Math.cos(a) - .1) ** 2) * 30) * (1 - v)
+      const x = s * .19 * k * v, y = r * Math.cos(a) * 1.05 + .11 * v * v * k
+      return add(c, [x, y, r * .6 * Math.sin(a) * fold])
+    }, (u, v) => tint(pink, [1, .68, .64], .5 + .5 * Math.sin(u * 19), .5 + .55 * v), BOW)
+    sheet(4, 14, (u, v) => {               // and a tail
+      const w = (.03 + .022 * v) * k, wave = .016 * Math.sin(v * 7 + s * 2)
+      const notch = v === 1 ? .04 * (1 - Math.abs(u)) : 0
+      return add(c, [(s > 0 ? .05 : -.17) * v ** .8 - .04 * v + u * w + wave, (s > 0 ? -.42 : -.33) * v * k + notch, .03 * Math.sin(v * 8 + u) + .03 + s * .01])
+    }, (u, v) => tint(pink, [1, .64, .62], .5 + .5 * Math.sin(v * 11 + s), .95 - .25 * Math.abs(u)), BOW)
+  }
+  blob(add(c, [0, 0, .045]), .036 * k, .04 * k, .035, [.98, .56, .54], BOW, 10, 8)
+}
+let SPRIGS
+function waxflower(k) {
+  if (k <= 0) return
+  SPRIGS ??= [[190, 275], [206, 395], [246, 425], [400, 420], [452, 428], [508, 418], [545, 395], [608, 335], [398, 285], [262, 272], [480, 308], [590, 240]]
+    .flatMap(([x, y], j) => many(j < 8 ? 6 : 4, () => { const s = spot(x + rand(-21, 21), y + rand(-17, 17), j < 8 ? .08 : .12)
+      return { p: s.p, up: unit(add(s.up, [rand(-.35, .35), rand(-.2, .2), .5])), a: rand(0, 6), s: rand(.9, 1.25) } }))
+  for (const f of SPRIGS) {
+    const up = f.up, s = f.s * k
+    for (let p = 0; p < 5; p++) sheet(3, 3, (u, v) => around(f.p, up, f.a + p * TAU / 5, .038 * v * s, u * .0185 * s * Math.sin(.5 + 2 * v), .008 * v), (u, v) => tint([.85, .58, .52], [.94, .89, .8], v, .88), WAX)
+    blob(add(f.p, up, .01), .009 * s, .009 * s, .009 * s, [.86, .32, .36], WAX, 5, 4)
+  }
+}
+
+// ---- letters drawn straight onto the grid ----
+const grid = new Uint8Array(COLS * ROWS * 4)
+function put(r, c, [R, G, B], a, word) {
+  r = Math.floor(r); c = Math.floor(c)
+  if (r < 0 || c < 0 || r >= ROWS || c >= COLS) return
+  const o = (r * COLS + c) * 4
+  grid[o] = R * a * 255; grid[o + 1] = G * a * 255; grid[o + 2] = B * a * 255; grid[o + 3] = (word + 1) * 16
+}
+const wet = (r, c, k) => put(r, c, [.45, .68, .95], Math.max(0, k) * .8, 6)
+
+// ---- WebGL ----
+const $ = id => document.getElementById(id)
+const gl = $('gl').getContext('webgl2', { antialias: false, alpha: false }), fx = $('fx').getContext('2d')
+const SS = 3, SW = COLS * SS, SH = ROWS * SS, SM = 1024
+function program(vs, fs) {
+  const p = gl.createProgram()
+  for (const [k, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const h = gl.createShader(k); gl.shaderSource(h, '#version 300 es\nprecision highp float;' + s); gl.compileShader(h)
+    if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h))
+    gl.attachShader(p, h)
+  }
+  ;['pos', 'nor', 'col', 'mat'].forEach((n, i) => gl.bindAttribLocation(p, i, n))
+  gl.linkProgram(p)
+  return Object.assign(p, { u: n => gl.getUniformLocation(p, n) })
+}
+const VIEW = `uniform float yaw; vec3 turn(vec3 p){float c=cos(yaw),s=sin(yaw);return vec3(c*p.x+s*p.z,p.y,c*p.z-s*p.x);}
+const vec3 L=normalize(vec3(-.5,.72,.75)),LX=normalize(cross(vec3(0,1,0),L)),LY=cross(L,LX);
+vec3 sun(vec3 p){return vec3(dot(p,LX),dot(p,LY),-dot(p,L))/1.35;}`
+let mesh, shade, post, sceneFB, sceneTex, shadowFB, shadowTex, gridTex, atlas
+function texture(w, h, fmt, type, internal, filter) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t)
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null)
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, filter)
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE)
+  return t
+}
+function setup() {
+  shade = program(`in vec3 pos;void main(){vec3 p=sun(turn(pos));gl_Position=vec4(p,1);}`.replace(/^/, VIEW), `void main(){}`)
+  mesh = program(VIEW + `in vec3 pos,nor,col;in float mat;out vec3 n,c,q,w;flat out float m;
+    void main(){w=turn(pos);n=turn(nor);c=col;m=mat;q=sun(w)*.5+.5;gl_Position=vec4(w.x/1.08,w.y/1.92,-w.z*.5,1);}`,
+  VIEW + `in vec3 n,c,q,w;flat in float m;out vec4 o;uniform float noon;uniform highp sampler2D dep;
+    void main(){vec3 N=normalize(n);if(N.z<0.)N=-N;
+      float s=0.;for(int i=-1;i<2;i++)for(int j=-1;j<2;j++)s+=step(q.z-.011,texture(dep,q.xy+vec2(i,j)*1.3/1024.).r);s/=9.;
+      float d=max(dot(N,L)*.85+.15,0.);
+      float deep=mix(.6,1.,smoothstep(-.45,.45,w.z));
+      vec3 key=mix(vec3(1.2,1.17,1.17),vec3(1.42,1.28,1.04),noon);
+      vec3 amb=mix(vec3(.2,.21,.27),vec3(.32,.27,.24),noon)*(.75+.25*N.y)*deep*(m==3.?2.1:1.);
+      float glow=(m<.5||m>4.5)?.14:0.;
+      float rim=pow(1.-N.z,3.)*.16*s;
+      vec3 a=c*(key*(d*mix(.34,1.,s)*mix(.8,1.,deep)+glow*deep)+amb)+rim*key;
+      o=vec4(pow(a/(1.+.12*a),vec3(.92)),(m+1.)/16.);}`)
+  post = program(`in vec3 pos;void main(){gl_Position=vec4(pos.xy,0,1);}`, `
+    uniform sampler2D scene,over,atlas;uniform vec2 size;uniform float bow,noon;uniform int len[9];out vec4 o;
+    vec3 hue(float h){return clamp(abs(mod(h*6.+vec3(0,4,2),6.)-3.)-1.,0.,1.);}
+    void main(){
+      vec2 g=vec2(gl_FragCoord.x/size.x*${COLS}.,(1.-gl_FragCoord.y/size.y)*${ROWS}.);
+      ivec2 c=ivec2(g);vec2 f=fract(g);ivec2 b=ivec2(c.x,${ROWS}-1-c.y)*${SS};
+      vec3 sum=vec3(0);float k=0.,word=-1.;
+      for(int i=0;i<${SS};i++)for(int j=0;j<${SS};j++){vec4 t=texelFetch(scene,b+ivec2(i,j),0);if(t.a>0.){sum+=t.rgb;k+=1.;}}
+      if(k>=4.){sum/=k;word=floor(texelFetch(scene,b+1,0).a*16.+.3)-1.;if(word<0.)word=0.;}else sum=vec3(0);
+      vec2 p=(vec2(c)+.5-vec2(108,106.5))/vec2(100,55.5);
+      float block=.8;
+      if(word<0.){
+        float r=length(p-vec2(0,.02)),x=(r-.79)/.19;
+        float band=smoothstep(0.,.25,x)*smoothstep(1.,.75,x)*smoothstep(.22,-.35,p.y);
+        sum=hue((1.-x)*.78)*band*bow*.4+vec3(1,.75,.4)*noon*.045*exp(-r*r*2.5);
+        if(band*bow>.04)word=8.;block=.72;}
+      vec4 v=texelFetch(over,c,0);if(v.a>0.){sum=max(sum*.35,v.rgb);word=floor(v.a*16.-.9);block=.8;}
+      float ink=0.;
+      if(word>=0.){int w=int(word),l=len[w];ink=texture(atlas,vec2((float((c.x+c.y*2)%l)+f.x)/8.,(word+f.y)/9.)).r;}
+      float gap=smoothstep(0.,.14,f.y)*smoothstep(1.,.9,f.y);
+      vec3 a=sum*(block*mix(.8,1.,gap)+.5*ink);
+      vec2 uv=gl_FragCoord.xy/size;vec3 h=vec3(0);
+      for(int i=0;i<8;i++){float q=float(i)*.785;h+=textureLod(scene,uv+vec2(cos(q),sin(q))*.035,4.).rgb+textureLod(scene,uv+vec2(sin(q),cos(q))*.1,5.).rgb;}
+      o=vec4(a+h/16.*mix(vec3(.06,.07,.10),vec3(.17,.12,.07),noon),1);}`)
+  shadowTex = texture(SM, SM, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.NEAREST)
+  shadowFB = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFB)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0)
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE)
+  sceneTex = texture(SW, SH, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+  sceneFB = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFB)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0)
+  const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb)
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, SW, SH)
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb)
+  gridTex = texture(COLS, ROWS, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.NEAREST)
+  // the words, one per row
+  const a = document.createElement('canvas'), x = a.getContext('2d'); a.width = 8 * 32; a.height = 9 * 58
+  x.fillStyle = '#fff'; x.font = '700 50px "JetBrains Mono",Menlo,monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'
+  WORDS.forEach((w, r) => [...w].forEach((ch, c) => x.fillText(ch, c * 32 + 16, r * 58 + 28)))
+  atlas = texture(1, 1, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, a)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.generateMipmap(gl.TEXTURE_2D)
+
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao); mesh.vao = vao
+  mesh.vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb); gl.bufferData(gl.ARRAY_BUFFER, V.byteLength, gl.DYNAMIC_DRAW)
+  mesh.ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, I.byteLength, gl.DYNAMIC_DRAW)
+  ;[[3, 0], [3, 12], [3, 24], [1, 36]].forEach(([n, o], i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 40, o) })
+  post.vao = gl.createVertexArray(); gl.bindVertexArray(post.vao)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), gl.STATIC_DRAW)
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0)
+}
+let yaw = 0, drag = 0
+function draw(t) {
+  const W = $('gl').clientWidth, k = Math.min(devicePixelRatio || 1, 2.5), w = Math.round(W * k), h = Math.round(w * 16 / 9)
+  for (const c of [$('gl'), $('fx')]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+  nv = ni = 0; grid.fill(0)
+  scene(t); const noon = sunshine(t)
+  yaw = drag + .1 * Math.sin(t * .55 - .4) * ease(2.5, 4, t)
+  gl.bindVertexArray(mesh.vao)
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb); gl.bufferSubData(gl.ARRAY_BUFFER, 0, V, 0, nv * 10)
+  gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, I, 0, ni)
+  gl.enable(gl.DEPTH_TEST); gl.activeTexture(gl.TEXTURE0)
+  gl.bindTexture(gl.TEXTURE_2D, null)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFB); gl.viewport(0, 0, SM, SM); gl.clear(gl.DEPTH_BUFFER_BIT)
+  gl.useProgram(shade); gl.uniform1f(shade.u('yaw'), yaw); gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFB); gl.viewport(0, 0, SW, SH); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+  gl.useProgram(mesh); gl.uniform1f(mesh.u('yaw'), yaw); gl.uniform1f(mesh.u('noon'), noon)
+  gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST)
+  gl.useProgram(post); gl.bindVertexArray(post.vao)
+  gl.bindTexture(gl.TEXTURE_2D, sceneTex); gl.generateMipmap(gl.TEXTURE_2D)
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, gridTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, COLS, ROWS, gl.RGBA, gl.UNSIGNED_BYTE, grid)
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, atlas)
+  ;['scene', 'over', 'atlas'].forEach((n, i) => gl.uniform1i(post.u(n), i))
+  gl.uniform2f(post.u('size'), w, h); gl.uniform1f(post.u('bow'), rainbow(t)); gl.uniform1f(post.u('noon'), noon)
+  gl.uniform1iv(post.u('len'), WORDS.map(s => s.length)); gl.drawArrays(gl.TRIANGLES, 0, 3)
+  glints(t, w, h)
+}
+function glints(t, w, h) {                // light catching on the petals
+  fx.clearRect(0, 0, w, h); if (t < 3) return
+  for (let i = 0; i < 7; i++) {
+    const a = t * .8 + i * .37, n = Math.floor(a), k = Math.sin(Math.PI * (a - n)) ** 3
+    const H = HEADS[(n * 4 + i * 5) % N], p = add(H.p, H.up, .2), c = Math.cos(yaw), s = Math.sin(yaw)
+    const x = ((c * p[0] + s * p[2]) / 1.08 + 1) / 2 * w, y = (1 - p[1] / 1.92) / 2 * h, r = w * .036 * k, q = w * .0028
+    fx.fillStyle = `rgba(255,250,240,${.9 * k})`
+    fx.fillRect(x - r, y - q / 2, r * 2, q); fx.fillRect(x - q / 2, y - r, q, r * 2)
+  }
+}
+
+// ---- the song: a file beside this page ----
+const SONG = 'my-song-2.mp3'
+let from = 0                            // seconds into the song to begin from
+const song = $('song')
+const sing = () => { if (song.src && playing) song.play().catch(() => {}) }   // browsers wait for a tap first
+function rewind() { if (song.readyState) song.currentTime = from; sing() }
+song.onloadedmetadata = () => { clock = 0; rewind() }
+song.onended = rewind
+song.onerror = () => { song.removeAttribute('src') }
+const join = () => { song.currentTime = from + clock; sing() }
+addEventListener('pointerdown', e => { if (song.readyState && song.paused && playing && e.target.tagName !== 'BUTTON') join() })
+
+// ---- run ----
+const rec = new URLSearchParams(location.search).has('rec')
+let playing = true, clock = 0, last = 0
+function loop(now) {
+  const d = Math.min(.1, (now - last) / 1000); last = now
+  if (playing) clock += d
+  if (!held) drag *= .96
+  draw(clock); requestAnimationFrame(loop)
+}
+let held = false
+$('stage').onpointerdown = e => { held = true; $('stage').setPointerCapture(e.pointerId) }
+$('stage').onpointermove = e => { if (held) drag = Math.max(-1.2, Math.min(1.2, drag + e.movementX / $('stage').clientWidth * 3)) }
+$('stage').onpointerup = $('stage').onpointercancel = () => { held = false }
+const toggle = () => { playing = !playing; $('pause').textContent = playing ? 'pause' : 'play'; playing ? sing() : song.pause() }
+$('pause').onclick = toggle
+$('replay').onclick = () => { clock = 0; if (!playing) toggle(); rewind() }
+onkeydown = e => { if (e.target.tagName === 'BUTTON') return; if (e.key === ' ') { e.preventDefault(); toggle() } if (e.key === 'r') $('replay').click() }
+async function start() {
+  try { await Promise.race([document.fonts.load('700 50px "JetBrains Mono"'), new Promise(r => setTimeout(r, 2000))]) } catch {}
+  if (!gl) { $('bar').textContent = 'This page needs WebGL 2.'; return }
+  layout(); setup()
+  if (rec) { document.body.classList.add('rec'); window.seek = t => draw(t); draw(0); window.ready = true; return }
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { clock = NOON + .5; toggle() }
+  song.src = SONG
+  requestAnimationFrame(t => { last = t; loop(t) })
+}
+start()
+</script>
+</body>
+</html>
